@@ -74,10 +74,13 @@ class MainWindow(QMainWindow):
         self.table.setColumnCount(5)
         self.table.setHorizontalHeaderLabels(
             ["ID", "File Name", "Status", "Redundancy", "Full Path"])
-        self.table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.Stretch)  # Name stretches
-        self.table.horizontalHeader().setSectionResizeMode(
-            4, QHeaderView.ResizeMode.Stretch)  # Path stretches
+        header = self.table.horizontalHeader()
+        if header:
+            header.setSectionResizeMode(
+                1, QHeaderView.ResizeMode.Stretch)  # Name stretches
+            header.setSectionResizeMode(
+                4, QHeaderView.ResizeMode.Stretch)  # Path stretches
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(
             QTableWidget.SelectionBehavior.SelectRows)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -145,8 +148,9 @@ class MainWindow(QMainWindow):
         rows = sorted(set(index.row()
                       for index in self.table.selectedIndexes()), reverse=True)
         for row in rows:
-            path = self.table.item(row, 4).text()
-            fg_database.delete_file(path)
+            item = self.table.item(row, 4)
+            if item:
+                fg_database.delete_file(item.text())
         self.refresh_table()
 
     # --- Context Menu ---
@@ -157,7 +161,10 @@ class MainWindow(QMainWindow):
         verify_action = menu.addAction("Verify Health")
         properties_action = menu.addAction("Show Backups Folder")
 
-        action = menu.exec(self.table.viewport().mapToGlobal(position))
+        viewport = self.table.viewport()
+        if not viewport:
+            return
+        action = menu.exec(viewport.mapToGlobal(position))
 
         rows = sorted(set(index.row()
                       for index in self.table.selectedIndexes()))
@@ -165,7 +172,10 @@ class MainWindow(QMainWindow):
             return
 
         # Simplification: Only verify/restore first selected for now vs loop
-        path = self.table.item(rows[0], 4).text()
+        item = self.table.item(rows[0], 4)
+        if not item:
+            return
+        path = item.text()
 
         if action == restore_action:
             self.task_queue.put({"action": "restore", "path": path})
@@ -210,14 +220,18 @@ class MainWindow(QMainWindow):
     # --- Drag & Drop ---
     def dragEnterEvent(self, event: QDropEvent):  # pylint: disable=invalid-name
         """Handle drag enter events."""
-        if event.mimeData().hasUrls():
+        mime = event.mimeData()
+        if mime and mime.hasUrls():
             event.accept()
         else:
             event.ignore()
 
     def dropEvent(self, event: QDropEvent):  # pylint: disable=invalid-name
         """Handle drop events."""
-        for url in event.mimeData().urls():
+        mime = event.mimeData()
+        if not mime:
+            return
+        for url in mime.urls():
             path = url.toLocalFile()
             if os.path.isfile(path):
                 self.queue_backup(path)

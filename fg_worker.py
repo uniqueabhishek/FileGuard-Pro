@@ -151,7 +151,7 @@ class FRWorker(QThread):
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         )
 
-        for line in process.stdout:
+        for line in (process.stdout or []):
             line = line.strip()
             if not line:
                 continue
@@ -175,7 +175,7 @@ class FRWorker(QThread):
                 while chunk := f.read(1024*1024):
                     sha.update(chunk)
             return sha.hexdigest()
-        except:
+        except OSError:
             return None
 
 
@@ -233,7 +233,7 @@ class FRMonitor(QObject):
             try:
                 self.observer.schedule(self.handler, d, recursive=False)
                 # self.log.emit(f"Watching {d}")
-            except:
+            except OSError:
                 pass
 
         self.observer.start()
