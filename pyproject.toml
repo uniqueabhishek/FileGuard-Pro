@@ -1,0 +1,12 @@
+[project]
+name = "fileguard-pro"
+version = "1.0.0"
+description = "Protect personal files against data corruption with SHA-256 checksums and PAR2 error correction."
+requires-python = ">=3.12"
+dependencies = [
+    "pyqt6",
+    "watchdog",
+]
+
+[dependency-groups]
+dev = []
