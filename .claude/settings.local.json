@@ -3,7 +3,12 @@
     "allow": [
       "Bash(python -c:*)",
       "Bash(python3:*)",
-      "Bash(py -c:*)"
+      "Bash(py -c:*)",
+      "Bash(.par2.exe:*)",
+      "Bash(more:*)",
+      "Bash(\"D:\\\\D Desktop\\\\FileGuard Pro\\\\par2.exe\")",
+      "Bash(\"D:\\\\D Desktop\\\\FileGuard Pro\\\\par2.exe\" help)",
+      "Bash(\"D:\\\\D Desktop\\\\FileGuard Pro\\\\par2.exe\" c -h)"
     ]
   }
 }

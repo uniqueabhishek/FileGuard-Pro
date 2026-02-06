@@ -12,3 +12,4 @@ wheels/
 # Runtime data
 fr_files.db
 backups/
+.claude/settings.local.json
