@@ -5,8 +5,9 @@ import subprocess
 import re
 import hashlib
 import shutil
+import glob
 from PyQt6.QtCore import QThread, pyqtSignal, QObject
-from watchdog.observers import Observer
+from watchdog.observers.polling import PollingObserver as Observer
 from watchdog.events import FileSystemEventHandler
 import fg_database
 
@@ -60,6 +61,12 @@ class FRWorker(QThread):
         local_par2 = os.path.join(script_dir, "par2.exe")
         return local_par2 if os.path.exists(local_par2) else shutil.which("par2")
 
+    def get_backup_folder(self):
+        default = os.path.join(SCRIPT_DIR, "backups")
+        folder = fg_database.get_setting("backup_folder", default)
+        os.makedirs(folder, exist_ok=True)
+        return folder
+
     def do_backup(self, file_path, redundancy):
         par2_exe = self.find_par2()
         if not par2_exe:
@@ -73,13 +80,27 @@ class FRWorker(QThread):
 
         self.signals.log.emit(
             f"Starting Backup: {os.path.basename(file_path)} (r={redundancy}%)")
-        backup_folder = os.path.join(SCRIPT_DIR, "backups")
-        os.makedirs(backup_folder, exist_ok=True)
+        backup_folder = self.get_backup_folder()
 
-        output_base = os.path.join(backup_folder, os.path.basename(file_path))
-        cmd = [par2_exe, "c", f"-r{redundancy}", output_base, file_path]
+        base_name = os.path.basename(file_path)
+        source_dir = os.path.dirname(file_path)
+        output_base = os.path.join(backup_folder, base_name)
 
-        self.run_par2(cmd)
+        # Remove old par2 files for this file before creating new ones
+        for old in glob.glob(glob.escape(output_base) + "*.par2"):
+            os.remove(old)
+
+        cmd = [par2_exe, "c", f"-r{redundancy}", f"-B{source_dir}", output_base, file_path]
+
+        success = self.run_par2(cmd)
+
+        if not success:
+            self.signals.log.emit("Backup failed!")
+            fg_database.add_or_update_file(
+                file_path, checksum=sha, status="Error", redundancy=redundancy)
+            self.signals.status_update.emit(file_path, "Error")
+            self.signals.finished.emit()
+            return
 
         # Update DB
         fg_database.add_or_update_file(
@@ -93,7 +114,7 @@ class FRWorker(QThread):
             return
 
         # Find par2 file
-        backup_folder = os.path.join(SCRIPT_DIR, "backups")
+        backup_folder = self.get_backup_folder()
         base_name = os.path.basename(file_path)
         par2_file = os.path.join(backup_folder, base_name + ".par2")
 
@@ -110,7 +131,8 @@ class FRWorker(QThread):
             return
 
         self.signals.log.emit(f"Repairing {base_name}...")
-        cmd = [par2_exe, "r", par2_file, file_path]
+        source_dir = os.path.dirname(file_path)
+        cmd = [par2_exe, "r", f"-B{source_dir}", par2_file, file_path]
         success = self.run_par2(cmd)
 
         if success:
@@ -161,8 +183,8 @@ class FRWorker(QThread):
             if match:
                 self.signals.progress.emit(float(match.group(1)))
 
-            # Less verbose logging
-            if "Progress" not in line:
+            # Less verbose logging — skip progress/processing lines
+            if "Processing" not in line and "Progress" not in line:
                 self.signals.log.emit(f"[PAR2] {line}")
 
         process.wait()
@@ -185,22 +207,30 @@ class WatchHandler(FileSystemEventHandler):
     def __init__(self, signal_callback):
         self.signal_callback = signal_callback
 
+    def _find_record(self, path):
+        """Look up a tracked file, trying both slash formats."""
+        normalized = os.path.normpath(path)
+        return (fg_database.get_file_by_path(normalized)
+                or fg_database.get_file_by_path(normalized.replace("\\", "/"))
+                or fg_database.get_file_by_path(normalized.replace("/", "\\")))
+
     def on_moved(self, event):
         if not event.is_directory:
-            # Check if this file was tracked
-            record = fg_database.get_file_by_path(event.src_path)
+            src = os.path.normpath(event.src_path)
+            dest = os.path.normpath(event.dest_path)
+            record = self._find_record(src)
             if record:
                 self.signal_callback.emit(
-                    f"Detected Move: {event.src_path} -> {event.dest_path}")
-                fg_database.update_file_path(event.src_path, event.dest_path)
-                # Should emit signal towards main GUI to update table
+                    f"Detected Move: {src} -> {dest}")
+                fg_database.update_file_path(record['path'], dest)
 
     def on_deleted(self, event):
         if not event.is_directory:
-            record = fg_database.get_file_by_path(event.src_path)
+            src = os.path.normpath(event.src_path)
+            record = self._find_record(src)
             if record:
-                self.signal_callback.emit(f"Detected Delete: {event.src_path}")
-                fg_database.update_file_status(event.src_path, "Missing")
+                self.signal_callback.emit(f"Detected Delete: {src}")
+                fg_database.update_file_status(record['path'], "Missing")
 
 
 class FRMonitor(QObject):
@@ -208,37 +238,55 @@ class FRMonitor(QObject):
 
     def __init__(self):
         super().__init__()
-        self.observer = Observer()
+        self.observer: Observer | None = None
         self.handler = WatchHandler(self.log)
+        self._watched_dirs: set[str] = set()
 
     def start_monitoring(self):
-        # In a real app, we might watch specific parent folders
-        # For this prototype, we'll watch the drive roots of tracked files if feasible,
-        # OR just watch simple paths.
-        # Safest for now: Watch common user directories if we can't efficiently watch everything.
-        # Let's verify: recursively watching C:\ is bad.
-        # Strategy: Get all parent dirs of tracked files, make a set, watch those.
+        """Watch parent directories of all tracked files."""
+        self.stop()
 
-        self.observer = Observer()  # Reset
         self.handler = WatchHandler(self.log)
+        self._watched_dirs = set()
 
-        watched_dirs = set()
         all_files = fg_database.get_all_files()
         for f in all_files:
-            parent = os.path.dirname(f['path'])
+            parent = os.path.normpath(os.path.dirname(f['path']))
             if os.path.exists(parent):
-                watched_dirs.add(parent)
+                self._watched_dirs.add(parent)
 
-        for d in watched_dirs:
+        if not self._watched_dirs:
+            return
+
+        self.observer = Observer()
+        for d in self._watched_dirs:
             try:
                 self.observer.schedule(self.handler, d, recursive=False)
-                # self.log.emit(f"Watching {d}")
+                self.log.emit(f"Watching: {d}")
             except OSError:
                 pass
 
         self.observer.start()
 
+    def refresh(self, new_path: str):
+        """Watch a new file's parent dir without restarting everything."""
+        parent = os.path.normpath(os.path.dirname(new_path))
+        if not os.path.exists(parent) or parent in self._watched_dirs:
+            return
+
+        self._watched_dirs.add(parent)
+        if not self.observer or not self.observer.is_alive():
+            self.start_monitoring()
+            return
+
+        try:
+            self.observer.schedule(self.handler, parent, recursive=False)
+            self.log.emit(f"Watching: {parent}")
+        except OSError:
+            pass
+
     def stop(self):
-        if self.observer.is_alive():
+        if self.observer and self.observer.is_alive():
             self.observer.stop()
             self.observer.join()
+        self.observer = None

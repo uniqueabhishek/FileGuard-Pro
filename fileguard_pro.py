@@ -7,7 +7,7 @@ import os
 import queue
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                              QPushButton, QTableWidget, QTableWidgetItem, QFileDialog,
-                             QLabel, QProgressBar, QTextEdit, QHeaderView, QMenu)
+                             QLabel, QProgressBar, QTextEdit, QHeaderView, QMenu, QComboBox)
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QDropEvent
 
@@ -59,11 +59,20 @@ class MainWindow(QMainWindow):
 
         self.btn_remove = QPushButton("Remove Selected")
 
+        self.cmb_redundancy = QComboBox()
+        self.cmb_redundancy.addItems(["10%", "20%", "30%"])
+        self.cmb_redundancy.setToolTip("Redundancy — how much recovery data to create")
+
+        self.btn_settings = QPushButton("Backup Folder")
+        self.btn_settings.setToolTip("Choose where PAR2 recovery files are stored")
+
         self.lbl_status = QLabel("Ready")
         self.lbl_status.setStyleSheet("color: gray; font-style: italic;")
 
         top_bar.addWidget(self.btn_add)
+        top_bar.addWidget(self.cmb_redundancy)
         top_bar.addWidget(self.btn_remove)
+        top_bar.addWidget(self.btn_settings)
         top_bar.addStretch()
         top_bar.addWidget(self.lbl_status)
 
@@ -108,10 +117,11 @@ class MainWindow(QMainWindow):
         """Connect UI signals to slots."""
         self.btn_add.clicked.connect(self.add_file_dialog)
         self.btn_remove.clicked.connect(self.remove_selected)
+        self.btn_settings.clicked.connect(self.pick_backup_folder)
 
         # Worker Signals
         self.worker.signals.log.connect(self.log)
-        self.worker.signals.progress.connect(self.progress_bar.setValue)
+        self.worker.signals.progress.connect(lambda v: self.progress_bar.setValue(int(v)))
         self.worker.signals.finished.connect(
             lambda: self.lbl_status.setText("Task Finished"))
         self.worker.signals.status_update.connect(self.update_row_status)
@@ -133,15 +143,30 @@ class MainWindow(QMainWindow):
 
     def queue_backup(self, path):
         """Send a backup task to the worker queue."""
+        path = os.path.normpath(path)
+        redundancy = int(self.cmb_redundancy.currentText().replace("%", ""))
         self.log(f"Queued for Backup: {path}")
         self.task_queue.put({
             "action": "backup",
             "path": path,
-            "redundancy": 10
+            "redundancy": redundancy
         })
         # Add placeholder to DB immediately so list updates
-        fg_database.add_or_update_file(path, status="Pending", redundancy=10)
+        fg_database.add_or_update_file(path, status="Pending", redundancy=redundancy)
+        self.monitor.refresh(path)
         self.refresh_table()
+
+    def pick_backup_folder(self):
+        """Let user choose where PAR2 recovery files are stored."""
+        current = fg_database.get_setting(
+            "backup_folder",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "backups"))
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select Backup Folder", current)
+        if folder:
+            folder = os.path.normpath(folder)
+            fg_database.set_setting("backup_folder", folder)
+            self.log(f"Backup folder set to: {folder}")
 
     def remove_selected(self):
         """Remove selected files from the database."""
@@ -186,7 +211,11 @@ class MainWindow(QMainWindow):
             self.log(f"Queued Verify: {path}")
 
         elif action == properties_action:
-            os.startfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "backups"))
+            backup_folder = fg_database.get_setting(
+                "backup_folder",
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "backups"))
+            os.makedirs(backup_folder, exist_ok=True)
+            os.startfile(backup_folder)
 
     # --- Data Handling ---
     def refresh_table(self):
